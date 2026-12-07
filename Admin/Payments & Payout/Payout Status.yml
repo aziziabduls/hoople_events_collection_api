@@ -1,0 +1,198 @@
+info:
+  name: Payout Status
+  type: http
+  seq: 5
+
+http:
+  method: GET
+  url: "{{baseUrl}}/org/payout/status"
+  auth: inherit
+
+runtime:
+  assertions:
+    - expression: res.status
+      operator: lt
+      value: "400"
+    - expression: res.body.success
+      operator: eq
+      value: "true"
+  scripts:
+    - type: tests
+      code: |-
+        test("envelope lengkap", function () {
+          const body = res.getBody();
+          expect(res.getStatus()).to.be.below(400);
+          expect(body).to.have.property("success", true);
+          expect(body).to.have.property("data");
+        });
+
+        test("jenis dan status hadir (boleh null untuk jenis)", function () {
+          const data = res.getBody().data;
+          ["type", "lockedAt", "status", "submittedAt", "decidedAt", "rejectionReason"].forEach(function (key) {
+            expect(data, key).to.have.property(key);
+          });
+          expect(["personal", "company", null]).to.include(data.type);
+          expect(["none", "in_review", "verified", "rejected"]).to.include(data.status);
+        });
+
+        test("tidak ada data pribadi", function () {
+          const data = res.getBody().data;
+          ["identity", "director", "documents", "agreement"].forEach(function (key) {
+            expect(data, key).to.not.have.property(key);
+          });
+          if (data.bankAccount) {
+            expect(data.bankAccount).to.not.have.property("accountNumber");
+            expect(String(data.bankAccount.accountNumberMasked)).to.match(/\*/);
+          }
+        });
+
+        test("jenis terkunci membawa lockedAt", function () {
+          const data = res.getBody().data;
+          if (data.type) expect(data.lockedAt, "lockedAt").to.be.a("string");
+        });
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "Sukses - sudah memilih Personal, belum dikirim"
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "success": true,
+            "message": "Status payout berhasil diambil",
+            "data": {
+              "type": "personal",
+              "lockedAt": "2026-12-03T09:00:00+07:00",
+              "status": "none",
+              "submittedAt": null,
+              "decidedAt": null,
+              "rejectionReason": null,
+              "bankAccount": {
+                "bankName": "BCA (Bank Central Asia)",
+                "accountNumberMasked": "******4933"
+              }
+            },
+            "meta": null
+          }
+  - name: "Sukses - belum memilih apa pun"
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "success": true,
+            "message": "Status payout berhasil diambil",
+            "data": {
+              "type": null,
+              "lockedAt": null,
+              "status": "none",
+              "submittedAt": null,
+              "decidedAt": null,
+              "rejectionReason": null,
+              "bankAccount": null
+            },
+            "meta": null
+          }
+
+docs: |
+  # Payout Status
+
+  Ringkasan record payout host **tanpa membuka kunci password**. Diminta
+  2026-12-07; sumber: `dto/README.md` §8t, "Tambahan 2026-12-07".
+
+  | | |
+  | --- | --- |
+  | **Method** | `GET` |
+  | **Path** | `/org/payout/status` |
+  | **Auth** | Wajib - `Authorization: Bearer <accessToken>`. **Tidak** perlu unlock password. |
+  | **Sukses** | `200 OK` |
+  | **Status** | Belum ada (2026-12-07: `/org/payout` 404 di tunnel dan dev-api-event). |
+
+  ## Kenapa route sendiri
+
+  `GET /org/payout` (record lengkap, nomor tersamar) ada di balik unlock
+  password (`403 PAYOUT_LOCKED` tanpa unlock). Tapi tiga tempat perlu tahu
+  jenis akun dan status **sebelum** host mengetik password:
+
+  | Pembaca | Yang dibaca |
+  | --- | --- |
+  | Halaman Payments, frame pertama | `type` (pemilih jenis akun atau form), `status` (`in_review` = layar status saja) |
+  | Dashboard (pengingat "atur payout") | `status`, `bankAccount` |
+  | Batas event sebelum payout diatur (§8x) | `status` |
+
+  Isinya hanya kolom di contoh: **tanpa** nomor lengkap, identitas,
+  direktur, dokumen, atau perjanjian. `bankAccount` cukup nama bank dan
+  nomor tersamar, atau `null` bila belum ada.
+
+  Workspace yang belum pernah menyentuh payout menjawab `200` dengan
+  `type: null, status: "none"` - **bukan** `404`. Konsol membaca `404` HTML
+  ("Cannot GET") sebagai route belum ada, lalu mencoba `GET /org/payout`.
+
+  ## Alur lengkap Informasi Payout (ringkas)
+
+  | Kapan | Request |
+  | --- | --- |
+  | Halaman dibuka | `GET /org/payout/status` (route ini) |
+  | Password | `POST /org/payout/unlock { password }` atau `/unlock/otp` lalu `/unlock { otpCode }` |
+  | Setelah unlock | `GET /org/payout` |
+  | Pilih jenis akun (sekali, permanen) | `POST /org/payout { accountType }` |
+  | Per step | `PATCH /org/payout/bank-account`, `/identity`, `/director` |
+  | Dokumen | `POST /org/payout/documents`, `DELETE /org/payout/documents/:id` |
+  | Ikon mata | `POST /org/payout/reveal { field }` |
+  | Perjanjian | `GET /org/payout/agreement`, `POST /org/payout/agreement/sign` |
+  | Kirim | `POST /org/payout/submit/otp`, `POST /org/payout/submit { otpCode }` |
+
+  ## Kode error yang dibaca konsol (`error.code`)
+
+  | Kode | Status | Kapan | Yang dilakukan konsol |
+  | --- | --- | --- | --- |
+  | `PAYOUT_LOCKED` | 403 | route payout tanpa unlock / unlock kedaluwarsa | gate password muncul lagi |
+  | `PAYOUT_TYPE_LOCKED` | 409 | `POST /org/payout` padahal jenis sudah ada | baca ulang, tampilkan jenis yang tersimpan |
+  | `PAYOUT_TYPE_CHANGED` | 409 | tulis setelah support mengganti jenis akun | baca ulang, form ikut jenis baru |
+  | `PAYOUT_IN_REVIEW` | 409 | tulis saat `in_review` | baca ulang, layar status |
+  | `PAYOUT_VERIFIED` | 409 | tulis saat `verified` | baca ulang; host diarahkan ke support |
+  | `AGREEMENT_VERSION_CHANGED` | 409 | `sign`/`submit` dengan versi lama | ambil PDF terbaru, minta tanda tangan ulang |
+  | `PAYOUT_INCOMPLETE` | 422 | `submit` dengan step belum lengkap | "periksa setiap langkah" |
+  | `FILE_TOO_LARGE` / `FILE_TYPE_NOT_ALLOWED` | 413 / 422 | upload dokumen | pesan di slot dokumen |
+  | `OTP_INVALID` / `OTP_EXPIRED` | 422 | `unlock` / `submit` | pesan di dialog kode |
+  | `PASSWORD_INCORRECT` / `PASSWORD_NOT_SET` | 422 / 409 | `unlock` | pesan / beralih ke kode email |
+  | (apa pun) | 429 | rate limit | "coba lagi dalam N detik" dari `error.retryAfterSeconds` |
+
+  ## Aturan yang diminta (detail di §8t)
+
+  - **Jenis akun dikunci atomik**; dua request bersamaan: satu `409 PAYOUT_TYPE_LOCKED`.
+  - **Ganti jenis akun hanya lewat admin/support**: alasan wajib, audit log,
+    semua data payout (termasuk file di SDS) dihapus, `status` kembali
+    `none`, host diberi email. Ubah rekening setelah `verified` juga lewat support.
+  - **Unlock terikat ke sesi login**, sliding (diperpanjang setiap tulis),
+    hilang saat logout / ganti password.
+  - **`submit` atomik dengan pemakaian OTP**: kalau jawabannya hilang,
+    konsol membaca `GET /org/payout`; `in_review` = berhasil.
+  - **`pdfUrl`** bisa di-fetch dari origin konsol (CORS), `application/pdf`, berlaku ±10 menit.
+  - **Validasi di server**: digit, NIK 16, NPWP 15/16, file dicek dari isi
+    (maks 2 MB), SVG tanda tangan disanitasi. Nomor lengkap tidak pernah
+    ada di GET maupun log.
+
+  ## Error route ini
+
+  | Kode | Kapan |
+  | --- | --- |
+  | `401` | Token tidak ada atau kedaluwarsa. |
+  | `403` | Akun tidak punya peran `organizer`. (Bukan `PAYOUT_LOCKED` - route ini tidak perlu unlock.) |
+  | `500` | Kesalahan tak terduga. |
