@@ -114,7 +114,8 @@ docs: |
   # Payout Status
 
   Ringkasan record payout host **tanpa membuka kunci password**. Diminta
-  2026-12-07; sumber: `dto/README.md` §8t, "Tambahan 2026-12-07".
+  2026-12-07; sumber: `dto/README.md` §8t, "Tambahan 2026-12-07" dan
+  "Perubahan 2026-12-08" (password hanya setelah `verified`).
 
   | | |
   | --- | --- |
@@ -126,9 +127,14 @@ docs: |
 
   ## Kenapa route sendiri
 
-  `GET /org/payout` (record lengkap, nomor tersamar) ada di balik unlock
-  password (`403 PAYOUT_LOCKED` tanpa unlock). Tapi tiga tempat perlu tahu
-  jenis akun dan status **sebelum** host mengetik password:
+  **Password hanya diminta setelah akun disetujui (2026-12-08).** Selama
+  status `none`, `in_review`, atau `rejected`, semua route payout cukup
+  dengan token login - tidak ada unlock. Setelah `verified`,
+  `GET /org/payout` (record lengkap, nomor tersamar) dan `reveal` ada di
+  balik unlock password (`403 PAYOUT_LOCKED` tanpa unlock); di konsol gate
+  itu hanya muncul di tab Payout Information. Route ini **tidak pernah**
+  dikunci, karena tiga tempat perlu tahu jenis akun dan status tanpa
+  password:
 
   | Pembaca | Yang dibaca |
   | --- | --- |
@@ -142,15 +148,21 @@ docs: |
 
   Workspace yang belum pernah menyentuh payout menjawab `200` dengan
   `type: null, status: "none"` - **bukan** `404`. Konsol membaca `404` HTML
-  ("Cannot GET") sebagai route belum ada, lalu mencoba `GET /org/payout`.
+  ("Cannot GET") sebagai route belum ada, lalu mencoba `GET /org/payout`;
+  `403 PAYOUT_LOCKED` di sana dibaca sebagai "sudah `verified`" (pemilih
+  jenis akun tidak ditawarkan lagi). Jadi `PAYOUT_LOCKED` tidak boleh
+  dikirim untuk akun yang belum `verified`.
+
+  Kalau `status` belum `verified`, konsol langsung membaca `GET /org/payout`
+  lengkap tanpa unlock.
 
   ## Alur lengkap Informasi Payout (ringkas)
 
   | Kapan | Request |
   | --- | --- |
   | Halaman dibuka | `GET /org/payout/status` (route ini) |
-  | Password | `POST /org/payout/unlock { password }` atau `/unlock/otp` lalu `/unlock { otpCode }` |
-  | Setelah unlock | `GET /org/payout` |
+  | Belum `verified` | `GET /org/payout` langsung, tanpa unlock |
+  | Sudah `verified`, tab Payout Information | `POST /org/payout/unlock { password }` atau `/unlock/otp` lalu `/unlock { otpCode }`, lalu `GET /org/payout` |
   | Pilih jenis akun (sekali, permanen) | `POST /org/payout { accountType }` |
   | Per step | `PATCH /org/payout/bank-account`, `/identity`, `/director` |
   | Dokumen | `POST /org/payout/documents`, `DELETE /org/payout/documents/:id` |
@@ -162,7 +174,7 @@ docs: |
 
   | Kode | Status | Kapan | Yang dilakukan konsol |
   | --- | --- | --- | --- |
-  | `PAYOUT_LOCKED` | 403 | route payout tanpa unlock / unlock kedaluwarsa | gate password muncul lagi |
+  | `PAYOUT_LOCKED` | 403 | **hanya akun `verified`**: `GET /org/payout` / `reveal` tanpa unlock atau unlock kedaluwarsa | gate password muncul lagi |
   | `PAYOUT_TYPE_LOCKED` | 409 | `POST /org/payout` padahal jenis sudah ada | baca ulang, tampilkan jenis yang tersimpan |
   | `PAYOUT_TYPE_CHANGED` | 409 | tulis setelah support mengganti jenis akun | baca ulang, form ikut jenis baru |
   | `PAYOUT_IN_REVIEW` | 409 | tulis saat `in_review` | baca ulang, layar status |
@@ -180,8 +192,10 @@ docs: |
   - **Ganti jenis akun hanya lewat admin/support**: alasan wajib, audit log,
     semua data payout (termasuk file di SDS) dihapus, `status` kembali
     `none`, host diberi email. Ubah rekening setelah `verified` juga lewat support.
-  - **Unlock terikat ke sesi login**, sliding (diperpanjang setiap tulis),
-    hilang saat logout / ganti password.
+  - **Unlock hanya untuk akun `verified`** (2026-12-08); sebelum itu semua
+    route payout cukup token login.
+  - **Unlock terikat ke sesi login**, ±15 menit, diperpanjang setiap request
+    payout dari sesi itu, hilang saat logout / ganti password.
   - **`submit` atomik dengan pemakaian OTP**: kalau jawabannya hilang,
     konsol membaca `GET /org/payout`; `in_review` = berhasil.
   - **`pdfUrl`** bisa di-fetch dari origin konsol (CORS), `application/pdf`, berlaku ±10 menit.
